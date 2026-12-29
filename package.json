@@ -1,7 +1,7 @@
 {
   "name": "sitemap-xml-parser",
-  "version": "1.5.2",
-  "description": "Parses sitemap XML files and returns all listed URLs. CLI and library. Supports TSV/JSON output, filtering, sitemap index files, and gzip compression.",
+  "version": "1.5.3",
+  "description": "Get all URLs from a sitemap, sitemap index, or robots.txt. CLI and library with filtering, TSV/JSON output, and automatic retries on 429/503.",
   "main": "index.js",
   "types": "index.d.ts",
   "bin": {
@@ -19,7 +19,7 @@
   "scripts": {
     "test": "node test/test.js"
   },
-  "keywords": ["sitemap", "xml", "parse", "gzip", "sitemap-index", "cli", "tsv", "json"],
+  "keywords": ["sitemap", "sitemaps", "sitemap-parser", "sitemap-xml", "sitemap-index", "robots.txt", "xml", "parse", "parser", "urls", "crawler", "seo", "gzip", "cli", "tsv", "json", "typescript"],
   "author": "shinkawax",
   "license": "MIT",
   "repository": {
