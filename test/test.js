@@ -1519,7 +1519,70 @@ async function runTests(server) {
             const result = await new SitemapXMLParser(`${base}/index.xml`, { delay: 0, limit: 1, onError: (url) => errors.push(url) }).fetch();
             const found = result.map(entry => entry.loc).join();
             assert('blank lines, a BOM and trailing content are tolerated', found === ['blank', 'bom', 'junk'].map(name => `https://example.com/${name}`).join(), found);
-            assert('each malformed sitemap is reported', errors.join() === locs(base).slice(3).join(), errors.join());
+            assert('each malformed sitemap is reported once', errors.join() === locs(base).slice(3).join(), errors.join());
+        });
+    }
+
+    // --- Test 99: unusual sitemaps ---
+    console.log('\nTest 99: unusual sitemaps are read');
+    const NS = 'http://www.sitemaps.org/schemas/sitemap/0.9';
+    for (const [label, xml, expected, errorCount] of [
+        ['attributes on <loc> are dropped', '<urlset><url><loc a="1"> https://e.com/1 </loc><b>x</b></url></urlset>', [{ loc: 'https://e.com/1', b: 'x' }], 0],
+        ['repeated <loc> yields one entry each', '<urlset><url><loc>https://e.com/1</loc><loc a="1">https://e.com/2</loc><b>x</b></url></urlset>', [{ loc: 'https://e.com/1', b: 'x' }, { loc: 'https://e.com/2', b: 'x' }], 0],
+        ['blank <loc> is skipped', '<urlset><url><loc> </loc></url><url><loc a="1"/></url></urlset>', [], 0],
+        ['prefix of the sitemap namespace is dropped, others are kept', `<s:urlset xmlns:s="${NS}" xmlns:i="urn:i"><s:url><s:loc>https://e.com/1</s:loc><i:loc>x</i:loc></s:url></s:urlset>`, [{ loc: 'https://e.com/1', 'i:loc': 'x' }], 0],
+        ['prefix of another namespace is not a sitemap', '<s:urlset xmlns:s="urn:s"><s:url><s:loc>https://e.com/1</s:loc></s:url></s:urlset>', [], 0],
+        ['bare "&" is accepted, entities and CDATA are unchanged', '<urlset><url><loc>https://e.com/?a=1&b=2&amp;c=3&#38;d&</loc><b><![CDATA[x&y&amp;z]]></b><c>&nbsp;</c></url></urlset>', [{ loc: 'https://e.com/?a=1&b=2&c=3&d&', b: 'x&y&amp;z', c: '&nbsp;' }], 0],
+        ['entries before a cut are returned', '<urlset><url><loc>https://e.com/1</loc></url><url><loc>https://e.com/2</loc>', [{ loc: 'https://e.com/1' }], 1],
+        ['entries before a syntax error are returned', '<urlset><url><loc>https://e.com/1</loc></url><url><loc>https://e.com/2</url></urlset>', [{ loc: 'https://e.com/1' }], 1],
+        ['malformed non-sitemap is reported once', '<html><p></html>', [], 1],
+    ]) {
+        await withRoutes({ '/s.xml': (res) => res.end(xml) }, async (base) => {
+            const errors = [];
+            const strict = errorCount > 0;
+            const result = await new SitemapXMLParser(`${base}/s.xml`, { delay: 0, strict, onError: (url, err) => errors.push(err.message) }).fetch();
+            assert(label, JSON.stringify(result) === JSON.stringify(expected) && errors.length === errorCount, JSON.stringify({ result, errors }));
+        });
+    }
+
+    // --- Test 100: unusual sitemap indexes ---
+    console.log('\nTest 100: unusual sitemap indexes are followed');
+    for (const [label, index] of [
+        ['attributes on <loc>', base => `<sitemapindex><sitemap><loc a="1">${base}/1.xml</loc></sitemap><sitemap><loc>${base}/2.xml</loc></sitemap></sitemapindex>`],
+        ['repeated <loc>', base => `<sitemapindex><sitemap><loc>${base}/1.xml</loc><loc>${base}/2.xml</loc></sitemap></sitemapindex>`],
+        ['namespace prefix', base => `<s:sitemapindex xmlns:s="${NS}"><s:sitemap><s:loc>${base}/1.xml</s:loc></s:sitemap><s:sitemap><s:loc>${base}/2.xml</s:loc></s:sitemap></s:sitemapindex>`],
+        ['cut in the middle', base => `<sitemapindex><sitemap><loc>${base}/1.xml</loc></sitemap><sitemap><loc>${base}/2.xml</loc></sitemap><sitemap>`],
+    ]) {
+        await withRoutes({
+            '/index.xml': (res, base) => res.end(index(base)),
+            '/1.xml': (res) => res.end(urlsetXml('https://e.com/1')),
+            '/2.xml': (res) => res.end(urlsetXml('https://e.com/2')),
+        }, async (base) => {
+            const result = await new SitemapXMLParser(`${base}/index.xml`, { delay: 0 }).fetch();
+            const found = result.map(entry => entry.loc).sort().join();
+            assert(label, found === 'https://e.com/1,https://e.com/2', found);
+        });
+    }
+
+    // --- Test 101: running requests are dropped ---
+    console.log('\nTest 101: abort() and cap drop running requests');
+    for (const [label, start, count] of [
+        ['abort() before the response', '', 0],
+        ['abort() during the response', '<urlset>', 0],
+        ['cap', '<urlset>', 1],
+    ]) {
+        await withRoutes({
+            '/index.xml': (res, base) => res.end(indexXml(`${base}/hang.xml`, `${base}/ok.xml`)),
+            '/hang.xml': (res) => { if (start) res.write(start); },
+            '/ok.xml': (res) => setTimeout(() => res.end(urlsetXml('https://e.com/1')), 200),
+        }, async (base) => {
+            const errors = [];
+            const parser = new SitemapXMLParser(`${base}/${count ? 'index' : 'hang'}.xml`, { delay: 0, timeout: 5000, cap: count || undefined, onError: (url, err) => errors.push(err.message) });
+            const startedAt = Date.now();
+            if (!count) setTimeout(() => parser.abort(), 200);
+            const result = await parser.fetch();
+            const elapsed = Date.now() - startedAt;
+            assert(`${label}: fetch() resolves right away without errors`, result.length === count && errors.length === 0 && elapsed < 2000, `${elapsed}ms ${errors}`);
         });
     }
 
