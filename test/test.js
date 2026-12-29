@@ -1132,6 +1132,112 @@ async function runTests(server) {
         assert('exits with code 0 and no errors', code === 0 && stderr === '', `code=${code}`);
     }
 
+    // Serve fixed responses keyed by path; each handler receives (res, baseUrl)
+    async function withRoutes(routes, fn) {
+        const hits = [];
+        const srv = http.createServer((req, res) => {
+            hits.push(req.url);
+            const handler = routes[req.url];
+            if (!handler) { res.writeHead(404); res.end(); return; }
+            handler(res, `http://127.0.0.1:${srv.address().port}`);
+        });
+        await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+        try {
+            await fn(`http://127.0.0.1:${srv.address().port}`, hits);
+        } finally {
+            srv.close();
+        }
+    }
+    const indexXml = (...locs) => `<sitemapindex>${locs.map(l => `<sitemap><loc>${l}</loc></sitemap>`).join('')}</sitemapindex>`;
+    const urlsetXml = (...locs) => `<urlset>${locs.map(l => `<url><loc>${l}</loc></url>`).join('')}</urlset>`;
+
+    // --- Test 79: circular sitemap indexes ---
+    console.log('\nTest 79: circular sitemap indexes terminate');
+    await withRoutes({
+        '/a.xml': (res, base) => res.end(indexXml(`${base}/a.xml`, `${base}/b.xml`)),
+        '/b.xml': (res, base) => res.end(indexXml(`${base}/a.xml`, `${base}/c.xml`)),
+        '/c.xml': (res) => res.end(urlsetXml('https://example.com/c')),
+    }, async (base, hits) => {
+        const parser = new SitemapXMLParser(`${base}/a.xml`, { delay: 0 });
+        const timer = setTimeout(() => parser.abort(), 3000);
+        const result = await parser.fetch();
+        clearTimeout(timer);
+        assert('each sitemap is fetched once', hits.length === 3, `hits=${hits.length}`);
+        assert('URLs are still collected', result.length === 1 && result[0].loc === 'https://example.com/c');
+        const second = await parser.fetch();
+        assert('fetch() can be called again', second.length === 1, `length=${second.length}`);
+    });
+
+    // --- Test 80: invalid redirect targets ---
+    console.log('\nTest 80: invalid redirect targets are reported via onError');
+    await withRoutes({
+        '/bad': (res) => { res.writeHead(302, { Location: 'http://[bad' }); res.end(); },
+        '/ftp': (res) => { res.writeHead(302, { Location: 'ftp://example.com/x' }); res.end(); },
+    }, async (base) => {
+        for (const [route, message] of [['/bad', 'Invalid redirect location'], ['/ftp', 'Unsupported protocol']]) {
+            const errors = [];
+            const parser = new SitemapXMLParser(`${base}${route}`, { onError: (url, err) => errors.push({ url, err }) });
+            const result = await parser.fetch();
+            assert(`${route} resolves to an empty array`, result.length === 0);
+            assert(`${route} calls onError once`, errors.length === 1 && errors[0].url === `${base}${route}` && errors[0].err.message.includes(message), errors[0]?.err.message);
+        }
+    });
+
+    // --- Test 81: whitespace around loc ---
+    console.log('\nTest 81: whitespace around <loc> is trimmed');
+    await withRoutes({
+        '/index.xml': (res, base) => res.end(indexXml(`\n  ${base}/child.xml\n  `)),
+        '/child.xml': (res) => res.end(urlsetXml('\n  https://example.com/a\n  ')),
+    }, async (base) => {
+        const result = await new SitemapXMLParser(`${base}/index.xml`, { delay: 0 }).fetch();
+        assert('loc is trimmed in index and urlset', result.length === 1 && result[0].loc === 'https://example.com/a', JSON.stringify(result));
+    });
+
+    // --- Test 82: .gz URL served uncompressed ---
+    console.log('\nTest 82: .gz URL with uncompressed body');
+    await withRoutes({
+        '/plain.xml.gz': (res) => res.end(urlsetXml('https://example.com/gz')),
+    }, async (base) => {
+        const result = await new SitemapXMLParser(`${base}/plain.xml.gz`).fetch();
+        assert('parses the body as-is', result.length === 1, `length=${result.length}`);
+    });
+
+    // --- Test 83: CLI - reader closes the pipe early ---
+    console.log('\nTest 83: CLI - closed stdout does not crash');
+    await withRoutes({
+        '/big.xml': (res) => res.end(urlsetXml(...Array.from({ length: 50000 }, (_, i) => `https://example.com/${i}`))),
+    }, async (base) => {
+        const { code, stderr } = await new Promise((resolve) => {
+            const child = spawn(process.execPath, [CLI_PATH, `${base}/big.xml`]);
+            let err = '';
+            child.stderr.on('data', d => { err += d; });
+            child.stdout.once('data', () => child.stdout.destroy());
+            child.on('close', c => resolve({ code: c, stderr: err }));
+        });
+        assert('exits with code 0', code === 0, `code=${code}`);
+        assert('stderr is empty', stderr === '', stderr.slice(0, 200));
+    });
+
+    // --- Test 84: stripped headers stay stripped on later redirects ---
+    console.log('\nTest 84: custom headers are not restored after a cross-origin redirect');
+    {
+        const received = [];
+        const other = http.createServer((req, res) => {
+            received.push(req.headers['authorization']);
+            if (req.url === '/hop') { res.writeHead(302, { Location: '/final.xml' }); res.end(); return; }
+            res.end(urlsetXml('https://example.com/a'));
+        });
+        await new Promise(resolve => other.listen(0, '127.0.0.1', resolve));
+        await withRoutes({
+            '/start': (res) => { res.writeHead(302, { Location: `http://127.0.0.1:${other.address().port}/hop` }); res.end(); },
+        }, async (base) => {
+            const result = await new SitemapXMLParser(`${base}/start`, { headers: { Authorization: 'Bearer test' } }).fetch();
+            assert('follows both redirects', result.length === 1 && received.length === 2, `requests=${received.length}`);
+            assert('Authorization never reaches the other origin', received.every(h => h === undefined), JSON.stringify(received));
+        });
+        other.close();
+    }
+
     // --- Summary ---
     console.log(`\n${'─'.repeat(40)}`);
     console.log(`Results: ${passed + failed} tests, ${passed} passed, ${failed} failed`);

@@ -197,6 +197,14 @@ function serializeField(value) {
     return String(value);
 }
 
+// Exit quietly when the reader closes the pipe early (e.g. `| head`).
+// Socket-backed pipes (e.g. a parent Node process) may report ENOTCONN or ECONNRESET.
+const CLOSED_PIPE_CODES = ['EPIPE', 'ENOTCONN', 'ECONNRESET'];
+process.stdout.on('error', (err) => {
+    if (CLOSED_PIPE_CODES.includes(err.code)) process.exit(0);
+    throw err;
+});
+
 (async () => {
     const { url, opts, format, fields, count, listFields, filter, filterRegex } = parseArgs(process.argv);
 
