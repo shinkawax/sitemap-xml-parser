@@ -1,6 +1,6 @@
 {
   "name": "sitemap-xml-parser",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Parses sitemap XML files and returns all listed URLs. CLI and library. Supports TSV/JSON output, filtering, sitemap index files, and gzip compression.",
   "main": "index.js",
   "types": "index.d.ts",

@@ -1,4 +1,4 @@
-## [Unreleased]
+## [1.5.0] - 2026-12-29
 
 ### Breaking Changes
 - Node.js 22 or later is now required (Node.js 20 has reached end-of-life)
