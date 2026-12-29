@@ -267,7 +267,14 @@ function serializeField(value) {
         },
     });
 
-    const result = await parser.fetch();
+    let result;
+    try {
+        result = await parser.fetch();
+    } catch (err) {
+        const msg = err.message.replace(/\r?\n/g, ' ').trim();
+        process.stderr.write(`${red}Error: ${msg}${reset}\n`);
+        process.exit(1);
+    }
     if (listFields) {
         process.stdout.write([...fieldSet].join('\n') + (fieldSet.size > 0 ? '\n' : ''));
     } else if (count) {

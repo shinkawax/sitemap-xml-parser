@@ -71,7 +71,7 @@ npx sitemap-xml-parser https://example.com/sitemap.xml --format tsv --fields loc
 
 # Output as TSV with all fields (fetches twice: once to discover fields, once to output)
 npx sitemap-xml-parser https://example.com/sitemap.xml --format tsv \
-  --fields "$(npx sitemap-xml-parser https://example.com/sitemap.xml --list-fields | paste -sd,)"
+  --fields "$(npx sitemap-xml-parser https://example.com/sitemap.xml --list-fields | paste -sd, -)"
 ```
 
 </details>

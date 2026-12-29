@@ -984,6 +984,154 @@ async function runTests(server) {
         assert('image:image attribute is preserved', result[0]['image:image'] !== undefined, `image:image=${JSON.stringify(result[0]['image:image'])}`);
     }
 
+    // --- Test 74: robots.txt with 2 Sitemap entries (library API) ---
+    console.log('\nTest 74: robots.txt - 2 Sitemap entries via library API');
+    {
+        const robotsServer = await new Promise((resolve) => {
+            const srv = http.createServer((req, res) => {
+                if (req.url === '/robots.txt') {
+                    const port = srv.address().port;
+                    const body = [
+                        'User-agent: *',
+                        'Disallow: /private/',
+                        '',
+                        `Sitemap: http://127.0.0.1:${port}/sitemap_1.xml`,
+                        `Sitemap: http://127.0.0.1:${port}/sitemap_2.xml`,
+                    ].join('\n');
+                    res.writeHead(200, { 'Content-Type': 'text/plain' });
+                    res.end(body);
+                } else {
+                    const filePath = path.join(MOCK_DIR, req.url.slice(1));
+                    if (fs.existsSync(filePath)) {
+                        res.writeHead(200, { 'Content-Type': 'application/xml' });
+                        fs.createReadStream(filePath).pipe(res);
+                    } else {
+                        res.writeHead(404); res.end('Not found');
+                    }
+                }
+            });
+            srv.listen(0, '127.0.0.1', () => resolve(srv));
+        });
+
+        const { port } = robotsServer.address();
+        const parser = new SitemapXMLParser(`http://127.0.0.1:${port}/robots.txt`, { delay: 0 });
+        const result = await parser.fetch();
+        robotsServer.close();
+        assert('collects URLs from both sitemaps listed in robots.txt', result.length === 3, `length=${result.length}`);
+        const locs = result.map(r => r.loc);
+        assert('page1 from sitemap_1 is included', locs.includes('https://example.com/page1'));
+        assert('page2 from sitemap_1 is included', locs.includes('https://example.com/page2'));
+        assert('page3 from sitemap_2 is included', locs.includes('https://example.com/page3'));
+    }
+
+    // --- Test 75: robots.txt with no Sitemap directives returns no URLs ---
+    console.log('\nTest 75: robots.txt - no Sitemap directives returns no URLs');
+    {
+        const noSitemapServer = await new Promise((resolve) => {
+            const srv = http.createServer((req, res) => {
+                const body = 'User-agent: *\nDisallow: /\n';
+                res.writeHead(200, { 'Content-Type': 'text/plain' });
+                res.end(body);
+            });
+            srv.listen(0, '127.0.0.1', () => resolve(srv));
+        });
+
+        const { port } = noSitemapServer.address();
+        const parser = new SitemapXMLParser(`http://127.0.0.1:${port}/robots.txt`, { delay: 0 });
+        const result = await parser.fetch();
+        noSitemapServer.close();
+        assert('resolves to an empty array', result.length === 0);
+    }
+
+    // --- Test 76: CLI - robots.txt with Sitemap entries outputs URLs ---
+    console.log('\nTest 76: CLI - robots.txt with Sitemap entries outputs URLs');
+    {
+        const robotsCLIServer = await new Promise((resolve) => {
+            const srv = http.createServer((req, res) => {
+                if (req.url === '/robots.txt') {
+                    const port = srv.address().port;
+                    const body = [
+                        'User-agent: *',
+                        '',
+                        `Sitemap: http://127.0.0.1:${port}/sitemap_1.xml`,
+                        `Sitemap: http://127.0.0.1:${port}/sitemap_2.xml`,
+                    ].join('\n');
+                    res.writeHead(200, { 'Content-Type': 'text/plain' });
+                    res.end(body);
+                } else {
+                    const filePath = path.join(MOCK_DIR, req.url.slice(1));
+                    if (fs.existsSync(filePath)) {
+                        res.writeHead(200, { 'Content-Type': 'application/xml' });
+                        fs.createReadStream(filePath).pipe(res);
+                    } else {
+                        res.writeHead(404); res.end('Not found');
+                    }
+                }
+            });
+            srv.listen(0, '127.0.0.1', () => resolve(srv));
+        });
+
+        const { port } = robotsCLIServer.address();
+        const { code, stdout, stderr } = await runCLI([`http://127.0.0.1:${port}/robots.txt`, '--delay', '0']);
+        robotsCLIServer.close();
+        assert('exits with code 0', code === 0, `code=${code}`);
+        assert('no errors on stderr', !stderr.includes('Error:'), `stderr=${stderr}`);
+        const lines = stdout.trim().split('\n');
+        assert('outputs 3 URLs from 2 sitemaps', lines.length === 3, `lines=${lines.length}`);
+        assert('page1 is in output', lines.includes('https://example.com/page1'));
+        assert('page3 is in output', lines.includes('https://example.com/page3'));
+    }
+
+    // --- Test 77: robots.txt respects cap ---
+    console.log('\nTest 77: robots.txt - cap limits collected URLs');
+    {
+        const capServer = await new Promise((resolve) => {
+            const srv = http.createServer((req, res) => {
+                if (req.url === '/robots.txt') {
+                    const port = srv.address().port;
+                    const body = [
+                        `Sitemap: http://127.0.0.1:${port}/sitemap_1.xml`,
+                        `Sitemap: http://127.0.0.1:${port}/sitemap_2.xml`,
+                    ].join('\n');
+                    res.writeHead(200, { 'Content-Type': 'text/plain' });
+                    res.end(body);
+                } else {
+                    const filePath = path.join(MOCK_DIR, req.url.slice(1));
+                    if (fs.existsSync(filePath)) {
+                        res.writeHead(200, { 'Content-Type': 'application/xml' });
+                        fs.createReadStream(filePath).pipe(res);
+                    } else {
+                        res.writeHead(404); res.end('Not found');
+                    }
+                }
+            });
+            srv.listen(0, '127.0.0.1', () => resolve(srv));
+        });
+
+        const { port } = capServer.address();
+        const parser = new SitemapXMLParser(`http://127.0.0.1:${port}/robots.txt`, { delay: 0, cap: 1 });
+        const result = await parser.fetch();
+        capServer.close();
+        assert('cap limits results to 1', result.length <= 1, `length=${result.length}`);
+    }
+
+    // --- Test 78: CLI - robots.txt with no Sitemap directives succeeds ---
+    console.log('\nTest 78: CLI - robots.txt with no Sitemap directives succeeds');
+    {
+        const noSitemapCLIServer = await new Promise((resolve) => {
+            const srv = http.createServer((req, res) => {
+                res.writeHead(200, { 'Content-Type': 'text/plain' });
+                res.end('User-agent: *\nDisallow: /\n');
+            });
+            srv.listen(0, '127.0.0.1', () => resolve(srv));
+        });
+
+        const { port } = noSitemapCLIServer.address();
+        const { code, stderr } = await runCLI([`http://127.0.0.1:${port}/robots.txt`, '--delay', '0']);
+        noSitemapCLIServer.close();
+        assert('exits with code 0 and no errors', code === 0 && stderr === '', `code=${code}`);
+    }
+
     // --- Summary ---
     console.log(`\n${'─'.repeat(40)}`);
     console.log(`Results: ${passed + failed} tests, ${passed} passed, ${failed} failed`);
