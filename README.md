@@ -3,6 +3,7 @@
 Parses sitemap XML files and returns all listed URLs. Can be used as a CLI tool or a Node.js library.
 
 - Follows sitemap index files recursively and decompresses gzip automatically
+- Accepts a `robots.txt` URL and fetches every sitemap listed in it
 - Supports custom request headers, concurrency control, and request timeouts
 - **CLI:** outputs plain URLs, TSV, or JSON with configurable field selection (`--fields`)
 - **CLI:** filters URLs by substring or regular expression
@@ -34,6 +35,9 @@ Fetched URLs are printed to stdout, one per line. Errors are printed to stderr. 
 ```sh
 # Print all URLs
 npx sitemap-xml-parser https://example.com/sitemap.xml
+
+# Print all URLs from every sitemap listed in robots.txt
+npx sitemap-xml-parser https://example.com/robots.txt
 
 # Save URLs to a file, errors to a log
 npx sitemap-xml-parser https://example.com/sitemap.xml > urls.txt 2> errors.log
@@ -93,6 +97,7 @@ npx sitemap-xml-parser https://example.com/sitemap.xml --format tsv \
 | `--fields <f1,f2,...>`  | —       | Comma-separated list of fields to include in the output. Requires `--format`. For `tsv`, defaults to `loc,lastmod,changefreq,priority`. For `json`, defaults to all fields. Nested values are serialized as JSON in TSV output. |
 | `--list-fields`         | —       | Print all field names found across every entry, one per line. Scans the entire sitemap and outputs the union of all keys seen. Useful for discovering available fields before using `--fields`. Compatible with `--filter` and `--filter-regex`. Cannot be combined with `--format`, `--fields`, `--cap`, or `--count`. |
 | `--count`               | —       | Print only the total number of URLs. |
+| `--strict`              | —       | Treat empty or non-sitemap responses (e.g. HTML pages), `robots.txt` without `Sitemap:` directives, and indexes nested more than 10 levels deep as errors: print them to stderr and exit with code 1. Ignored by default. |
 
 ### Library
 
@@ -103,12 +108,14 @@ npx sitemap-xml-parser https://example.com/sitemap.xml --format tsv \
 | `timeout` | `number`   | `30000` | Same as `--timeout`.               |
 | `cap`     | `number`   | —       | Same as `--cap`. |
 | `headers` | `object`   | —       | Key-value map of request headers. Same as repeated `--header`. |
+| `strict`  | `boolean`  | `false` | Same as `--strict`, but reported via `onError`. |
 | `onError` | `function` | —       | Called as `onError(url, error)` when a fetch or parse fails. The entry is skipped regardless. |
 | `onEntry` | `function` | —       | Called as `onEntry(entry)` each time a URL entry is parsed. `entry` has the same shape as the objects returned by `fetch()`. |
 
 ## Features
 
-- Follows Sitemap Index files recursively, including nested indexes (Index within an Index). Each sitemap URL is fetched only once, so circular references are safe
+- Follows Sitemap Index files recursively, including nested indexes (Index within an Index). Each sitemap URL is fetched only once, so circular references are safe. Up to 10 levels of indexes are followed; deeper ones are skipped
+- Accepts `robots.txt` URLs: fetches every sitemap listed in a `Sitemap:` directive. If there are none, the result is empty
 - Automatically decompresses gzip: detected from the response content, so both `.gz` files and `Content-Encoding: gzip` responses work
 - Batch processing: fetches `limit` child sitemaps in parallel per batch, then waits `delay` ms after each batch completes
 - Automatically follows redirects (301/302/303/307/308) up to 5 hops; errors beyond that are reported via `onError`. Custom request headers are forwarded only when the redirect stays on the same origin (same scheme, host, and port); they are stripped on cross-origin redirects.
@@ -149,6 +156,18 @@ const parser = new SitemapXMLParser('https://example.com/sitemap.xml', {
         console.error(`Skipped ${url}: ${err.message}`);
     },
 });
+```
+
+Responses that load fine but are not sitemaps (empty bodies, HTML pages, a `robots.txt` without `Sitemap:` directives) simply yield no URLs. Set `strict: true` to have them, and indexes nested too deeply, reported via `onError` as well.
+
+Invalid option values (e.g. `limit: 0`) throw a `RangeError` from the constructor.
+
+### TypeScript
+
+```ts
+import SitemapXMLParser = require('sitemap-xml-parser');
+// or, with esModuleInterop:
+// import SitemapXMLParser from 'sitemap-xml-parser';
 ```
 
 ## Return value

@@ -7,6 +7,8 @@ function printUsage() {
     process.stdout.write([
         'Usage: sitemap-xml-parser <url> [options]',
         '',
+        '<url> is a sitemap, a sitemap index, or a robots.txt that lists sitemaps.',
+        '',
         'Options:',
         '  --delay <ms>              Delay between batches in milliseconds (default: 1000)',
         '  --limit <n>               Concurrent fetches per batch (default: 10)',
@@ -22,6 +24,9 @@ function printUsage() {
         '  --list-fields             Print all field names found across every entry, one per line',
         '                            Cannot be combined with --format, --fields, --cap, or --count',
         '  --count                   Print only the total number of URLs',
+        '  --strict                  Treat empty or non-sitemap responses, robots.txt without',
+        '                            sitemaps, and too deeply nested indexes as errors',
+        '                            (ignored by default)',
         '  --help                    Show this help message',
         '',
     ].join('\n'));
@@ -67,6 +72,8 @@ function parseArgs(argv) {
             }
         } else if (arg === '--list-fields') {
             listFields = true;
+        } else if (arg === '--strict') {
+            opts.strict = true;
         } else if (arg === '--count') {
             count = true;
         } else if (arg === '--filter') {

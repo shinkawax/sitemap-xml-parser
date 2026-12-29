@@ -18,6 +18,7 @@ declare namespace SitemapXMLParser {
         limit?: number;
         timeout?: number;
         cap?: number;
+        strict?: boolean;
         headers?: Record<string, string>;
         onError?: (url: string, error: Error) => void;
         onEntry?: (entry: SitemapEntry) => void;

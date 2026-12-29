@@ -1037,10 +1037,13 @@ async function runTests(server) {
         });
 
         const { port } = noSitemapServer.address();
-        const parser = new SitemapXMLParser(`http://127.0.0.1:${port}/robots.txt`, { delay: 0 });
-        const result = await parser.fetch();
+        for (const strict of [false, true]) {
+            const errors = [];
+            const result = await new SitemapXMLParser(`http://127.0.0.1:${port}/robots.txt`, { delay: 0, strict, onError: (url, err) => errors.push(err.message) }).fetch();
+            assert(`resolves to an empty array (strict: ${strict})`, result.length === 0);
+            assert(`onError is called only with strict (strict: ${strict})`, errors.join() === (strict ? 'No Sitemap directives found in robots.txt' : ''), errors.join());
+        }
         noSitemapServer.close();
-        assert('resolves to an empty array', result.length === 0);
     }
 
     // --- Test 76: CLI - robots.txt with Sitemap entries outputs URLs ---
@@ -1115,8 +1118,8 @@ async function runTests(server) {
         assert('cap limits results to 1', result.length <= 1, `length=${result.length}`);
     }
 
-    // --- Test 78: CLI - robots.txt with no Sitemap directives succeeds ---
-    console.log('\nTest 78: CLI - robots.txt with no Sitemap directives succeeds');
+    // --- Test 78: CLI - robots.txt with no Sitemap directives is an error only with --strict ---
+    console.log('\nTest 78: CLI - robots.txt with no Sitemap directives is an error only with --strict');
     {
         const noSitemapCLIServer = await new Promise((resolve) => {
             const srv = http.createServer((req, res) => {
@@ -1127,9 +1130,12 @@ async function runTests(server) {
         });
 
         const { port } = noSitemapCLIServer.address();
-        const { code, stderr } = await runCLI([`http://127.0.0.1:${port}/robots.txt`, '--delay', '0']);
+        const lenient = await runCLI([`http://127.0.0.1:${port}/robots.txt`, '--delay', '0']);
+        const { code, stderr } = await runCLI([`http://127.0.0.1:${port}/robots.txt`, '--delay', '0', '--strict']);
         noSitemapCLIServer.close();
-        assert('exits with code 0 and no errors', code === 0 && stderr === '', `code=${code}`);
+        assert('exits with code 0 and no errors by default', lenient.code === 0 && lenient.stderr === '', `code=${lenient.code}`);
+        assert('exits with non-zero code with --strict', code !== 0, `code=${code}`);
+        assert('error message mentions robots.txt', stderr.includes('robots.txt'), `stderr=${stderr}`);
     }
 
     // Serve fixed responses keyed by path; each handler receives (res, baseUrl)
@@ -1236,6 +1242,62 @@ async function runTests(server) {
             assert('Authorization never reaches the other origin', received.every(h => h === undefined), JSON.stringify(received));
         });
         other.close();
+    }
+
+    // --- Test 85: responses that are not sitemaps ---
+    console.log('\nTest 85: empty and non-sitemap responses are errors only with strict');
+    await withRoutes({
+        '/html': (res) => res.end('<html><body>login</body></html>'),
+        '/empty': (res) => res.end(),
+        '/no-urls.xml': (res) => res.end('<urlset></urlset>'),
+    }, async (base) => {
+        for (const [route, message] of [['/html', 'Not a sitemap: unexpected root element <html>'], ['/empty', 'Empty response']]) {
+            const errors = [];
+            const result = await new SitemapXMLParser(`${base}${route}`, { strict: true, onError: (url, err) => errors.push(err.message) }).fetch();
+            assert(`${route} is reported with strict`, result.length === 0 && errors.length === 1 && errors[0] === message, errors.join());
+            const ignored = [];
+            const urls = await new SitemapXMLParser(`${base}${route}`, { onError: (url, err) => ignored.push(err.message) }).fetch();
+            assert(`${route} is ignored by default`, urls.length === 0 && ignored.length === 0, ignored.join());
+        }
+        const errors = [];
+        await new SitemapXMLParser(`${base}/no-urls.xml`, { strict: true, onError: (url, err) => errors.push(err.message) }).fetch();
+        assert('an empty urlset is not an error', errors.length === 0, errors.join());
+        const lenient = await runCLI([`${base}/html`]);
+        assert('CLI exits with code 0 by default', lenient.code === 0 && lenient.stderr === '', `code=${lenient.code}`);
+        const strict = await runCLI([`${base}/html`, '--strict']);
+        assert('CLI exits with code 1 with --strict', strict.code === 1 && strict.stderr.includes('Not a sitemap'), `code=${strict.code}`);
+    });
+
+    // --- Test 86: option validation ---
+    console.log('\nTest 86: invalid options throw RangeError');
+    {
+        const construct = (options) => {
+            try { new SitemapXMLParser('https://example.com/sitemap.xml', options); return null; } catch (err) { return err; }
+        };
+        for (const options of [{ limit: 0 }, { limit: 1.5 }, { limit: '5' }, { delay: -1 }, { delay: NaN }, { timeout: -1 }, { cap: -1 }]) {
+            const [name] = Object.keys(options);
+            const err = construct(options);
+            assert(`${name}: ${JSON.stringify(options[name])} is rejected`, err instanceof RangeError && err.message.includes(`"${name}"`), err?.message);
+        }
+        assert('boundary values are accepted', construct({ limit: Infinity, delay: 0, timeout: 0, cap: 0 }) === null);
+    }
+
+    // --- Test 87: index depth limit ---
+    console.log('\nTest 87: sitemap index nesting is limited to 10 levels');
+    {
+        // /1.xml .. /<levels>.xml are nested indexes; the last one points to a urlset
+        const chain = (levels) => Object.fromEntries([
+            ...Array.from({ length: levels }, (_, i) => [`/${i + 1}.xml`, (res, base) => res.end(indexXml(`${base}/${i + 2}.xml`))]),
+            [`/${levels + 1}.xml`, (res) => res.end(urlsetXml('https://example.com/deep'))],
+        ]);
+        for (const [levels, strict, urls, errorCount] of [[10, true, 1, 0], [11, true, 0, 1], [11, false, 0, 0]]) {
+            await withRoutes(chain(levels), async (base) => {
+                const errors = [];
+                const result = await new SitemapXMLParser(`${base}/1.xml`, { delay: 0, strict, onError: (url, err) => errors.push(`${url} ${err.message}`) }).fetch();
+                assert(`${levels} levels (strict: ${strict})`, result.length === urls && errors.length === errorCount, errors.join());
+                if (errorCount) assert('error names the offending index', errors[0].startsWith(`${base}/11.xml`) && errors[0].includes('too deeply'), errors[0]);
+            });
+        }
     }
 
     // --- Summary ---
