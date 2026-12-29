@@ -56,29 +56,11 @@ npx sitemap-xml-parser https://example.com/sitemap.xml --filter-regex "blog/[0-9
 
 # Output as TSV (loc, lastmod, changefreq, priority)
 npx sitemap-xml-parser https://example.com/sitemap.xml --format tsv
-```
 
-<details>
-<summary>CLI: getting more fields — discovering what's available and outputting all of them</summary>
-
-Some sitemaps include extension fields such as `image:image` or `news:news` beyond the standard four. If you need to include those fields in your output, use `--list-fields` to find out what's available first.
-
-```sh
-# Output as JSON with all fields (all fields present in the source XML are included by default)
-npx sitemap-xml-parser https://example.com/sitemap.xml --format json
-
-# Discover all fields present in a sitemap
+# List all fields in the sitemap, then output the ones you need
 npx sitemap-xml-parser https://example.com/sitemap.xml --list-fields
-
-# Output as TSV with custom columns (e.g. image sitemap extension)
 npx sitemap-xml-parser https://example.com/sitemap.xml --format tsv --fields loc,image:image
-
-# Output as TSV with all fields (fetches twice: once to discover fields, once to output)
-npx sitemap-xml-parser https://example.com/sitemap.xml --format tsv \
-  --fields "$(npx sitemap-xml-parser https://example.com/sitemap.xml --list-fields | paste -sd, -)"
 ```
-
-</details>
 
 ## Options
 
@@ -86,18 +68,18 @@ npx sitemap-xml-parser https://example.com/sitemap.xml --format tsv \
 
 | Flag                    | Default | Description                                                                 |
 |-------------------------|---------|-----------------------------------------------------------------------------|
-| `--delay <ms>`          | `1000`  | Milliseconds to wait between batches when following a sitemap index. `--limit` URLs are fetched in parallel per batch; after each batch completes, the process waits `--delay` ms before starting the next. Set to `0` to disable. |
-| `--limit <n>`           | `10`    | Number of child sitemaps to fetch concurrently per batch. |
+| `--delay <ms>`          | `1000`  | Milliseconds each slot rests after a fetch. `0` disables it. See [Speed and server load](#speed-and-server-load). |
+| `--limit <n>`           | `10`    | Maximum number of concurrent fetches. |
 | `--timeout <ms>`        | `30000` | Milliseconds before a request is aborted. |
-| `--cap <n>`             | —       | Stop collecting after this many URL entries. Useful for sampling large sitemaps. |
-| `--header <Name: Value>`| —       | Add a request header. Repeatable. Single: `--header "User-Agent: MyBot/1.0"`. Multiple: `--header "User-Agent: MyBot/1.0" --header "Authorization: Bearer token"` |
-| `--filter <str>`        | —       | Only output URLs whose `loc` contains the given string (substring match). Can be combined with `--count` or `--format`. |
-| `--filter-regex <regex>`| —       | Only output URLs whose `loc` matches the given regular expression. Invalid patterns exit non-zero. Can be combined with `--count` or `--format`. |
-| `--format <fmt>`        | —       | Output format: `tsv` prints a header row followed by one tab-separated row per entry; `json` outputs a JSON array of entry objects including all fields from the source XML. |
-| `--fields <f1,f2,...>`  | —       | Comma-separated list of fields to include in the output. Requires `--format`. For `tsv`, defaults to `loc,lastmod,changefreq,priority`. For `json`, defaults to all fields. Nested values are serialized as JSON in TSV output. |
-| `--list-fields`         | —       | Print all field names found across every entry, one per line. Scans the entire sitemap and outputs the union of all keys seen. Useful for discovering available fields before using `--fields`. Compatible with `--filter` and `--filter-regex`. Cannot be combined with `--format`, `--fields`, `--cap`, or `--count`. |
+| `--cap <n>`             | —       | Stop after collecting this many URL entries. |
+| `--header <Name: Value>`| —       | Add a request header, e.g. `--header "User-Agent: MyBot/1.0"`. Repeatable. |
+| `--filter <str>`        | —       | Only output URLs whose `loc` contains the given string. |
+| `--filter-regex <regex>`| —       | Only output URLs whose `loc` matches the given regular expression. |
+| `--format <fmt>`        | —       | `tsv` (with a header row) or `json` (an array of entry objects). |
+| `--fields <f1,f2,...>`  | —       | Fields to output. Requires `--format`. Defaults to `loc,lastmod,changefreq,priority` for `tsv` and all fields for `json`. Nested values are written as JSON in TSV. |
+| `--list-fields`         | —       | Print all field names found in the sitemap, one per line. Cannot be combined with `--format`, `--fields`, `--cap`, or `--count`. |
 | `--count`               | —       | Print only the total number of URLs. |
-| `--strict`              | —       | Treat empty or non-sitemap responses (e.g. HTML pages), `robots.txt` without `Sitemap:` directives, and indexes nested more than 10 levels deep as errors: print them to stderr and exit with code 1. Ignored by default. |
+| `--strict`              | —       | Treat empty or non-sitemap responses, `robots.txt` without `Sitemap:` directives, and indexes nested more than 10 levels deep as errors (exit code 1). Ignored by default. |
 
 ### Library
 
@@ -114,11 +96,17 @@ npx sitemap-xml-parser https://example.com/sitemap.xml --format tsv \
 
 ## Features
 
-- Follows Sitemap Index files recursively, including nested indexes (Index within an Index). Each sitemap URL is fetched only once, so circular references are safe. Up to 10 levels of indexes are followed; deeper ones are skipped
-- Accepts `robots.txt` URLs: fetches every sitemap listed in a `Sitemap:` directive. If there are none, the result is empty
-- Automatically decompresses gzip: detected from the response content, so both `.gz` files and `Content-Encoding: gzip` responses work
-- Batch processing: fetches `limit` child sitemaps in parallel per batch, then waits `delay` ms after each batch completes
-- Automatically follows redirects (301/302/303/307/308) up to 5 hops; errors beyond that are reported via `onError`. Custom request headers are forwarded only when the redirect stays on the same origin (same scheme, host, and port); they are stripped on cross-origin redirects.
+- Follows nested sitemap indexes up to 10 levels deep. Each sitemap is fetched only once, so circular references are safe
+- Detects gzip from the response content, whatever the file extension
+- Follows up to 5 redirects. Custom headers are not sent to other origins
+
+## Speed and server load
+
+At most `limit` sitemaps are fetched at once, and each slot rests for `delay` ms after a fetch: about 10 requests per second at most by default. To go faster, lower `delay` first (e.g. `--delay 200`), then raise `limit`.
+
+On a 429 or 503 response, all fetches pause for `Retry-After` (or 1, 2, then 4 seconds) and concurrency is halved for the rest of the run. Each sitemap is retried up to 3 times. There is no retry if `Retry-After` exceeds 60 seconds, or once 3 sitemaps in a row have failed despite retries.
+
+Entries are returned in the order their sitemaps finish loading.
 
 ## Usage
 
@@ -135,20 +123,9 @@ const parser = new SitemapXMLParser('https://example.com/sitemap.xml');
 })();
 ```
 
-### Custom headers
-
-```js
-const parser = new SitemapXMLParser('https://example.com/sitemap.xml', {
-    headers: {
-        'User-Agent': 'MyBot/2.0',
-        'Authorization': 'Bearer my-token',
-    },
-});
-```
-
 ### Error handling with `onError`
 
-Failed URLs (network errors, non-2xx responses, malformed XML) are skipped by default. Provide an `onError` callback to inspect them:
+Failed URLs are skipped. Use `onError` to inspect them:
 
 ```js
 const parser = new SitemapXMLParser('https://example.com/sitemap.xml', {
@@ -158,7 +135,7 @@ const parser = new SitemapXMLParser('https://example.com/sitemap.xml', {
 });
 ```
 
-Responses that load fine but are not sitemaps (empty bodies, HTML pages, a `robots.txt` without `Sitemap:` directives) simply yield no URLs. Set `strict: true` to have them, and indexes nested too deeply, reported via `onError` as well.
+Responses that are not sitemaps yield no URLs and no error unless `strict` is `true`.
 
 Invalid option values (e.g. `limit: 0`) throw a `RangeError` from the constructor.
 
@@ -172,7 +149,7 @@ import SitemapXMLParser = require('sitemap-xml-parser');
 
 ## Return value
 
-`fetch()` resolves to an array of URL entry objects. Each object contains all fields present in the source XML — no field selection is applied at the library level:
+`fetch()` resolves to an array of entries with all fields present in the source XML:
 
 ```js
 [
@@ -186,7 +163,4 @@ import SitemapXMLParser = require('sitemap-xml-parser');
 ]
 ```
 
-`loc` is always a string. Standard fields (`lastmod`, `changefreq`, `priority`) are strings when present, or `undefined` when absent from the source XML.
-
-Sitemap extension fields (e.g. `image:image`, `news:news`, `video:video`) are also preserved as-is when present in the source XML. Their values reflect the structure parsed by the underlying XML parser — nested elements become objects.
-
+`loc` is always a string; other fields are `undefined` when absent. Extension fields such as `image:image` are included as parsed, with nested elements as objects.

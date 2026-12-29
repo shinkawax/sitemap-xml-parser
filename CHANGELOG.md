@@ -1,3 +1,15 @@
+## [Unreleased]
+
+### Changed
+- Child sitemaps are now fetched as soon as a slot is free, so a slow sitemap no longer holds up the others
+- `delay` is now the time each slot rests after a fetch (previously the wait between batches). Defaults are unchanged.
+- `limit` now applies across nested indexes. Nested indexes may load more slowly than before; lower `delay` or raise `limit` to speed them up.
+
+### Added
+- 429 and 503 responses are retried up to 3 times, respecting `Retry-After`, and concurrency is reduced for the rest of the run
+
+---
+
 ## [1.5.0] - 2026-12-29
 
 ### Breaking Changes
