@@ -7,6 +7,8 @@ function printUsage() {
     process.stdout.write([
         'Usage: sitemap-xml-parser <url> [options]',
         '',
+        '<url> is a sitemap, a sitemap index, or a robots.txt that lists sitemaps.',
+        '',
         'Options:',
         '  --delay <ms>              Delay between batches in milliseconds (default: 1000)',
         '  --limit <n>               Concurrent fetches per batch (default: 10)',
@@ -22,6 +24,9 @@ function printUsage() {
         '  --list-fields             Print all field names found across every entry, one per line',
         '                            Cannot be combined with --format, --fields, --cap, or --count',
         '  --count                   Print only the total number of URLs',
+        '  --strict                  Treat empty or non-sitemap responses, robots.txt without',
+        '                            sitemaps, and too deeply nested indexes as errors',
+        '                            (ignored by default)',
         '  --help                    Show this help message',
         '',
     ].join('\n'));
@@ -67,6 +72,8 @@ function parseArgs(argv) {
             }
         } else if (arg === '--list-fields') {
             listFields = true;
+        } else if (arg === '--strict') {
+            opts.strict = true;
         } else if (arg === '--count') {
             count = true;
         } else if (arg === '--filter') {
@@ -197,6 +204,14 @@ function serializeField(value) {
     return String(value);
 }
 
+// Exit quietly when the reader closes the pipe early (e.g. `| head`).
+// Socket-backed pipes (e.g. a parent Node process) may report ENOTCONN or ECONNRESET.
+const CLOSED_PIPE_CODES = ['EPIPE', 'ENOTCONN', 'ECONNRESET'];
+process.stdout.on('error', (err) => {
+    if (CLOSED_PIPE_CODES.includes(err.code)) process.exit(0);
+    throw err;
+});
+
 (async () => {
     const { url, opts, format, fields, count, listFields, filter, filterRegex } = parseArgs(process.argv);
 
@@ -267,7 +282,14 @@ function serializeField(value) {
         },
     });
 
-    const result = await parser.fetch();
+    let result;
+    try {
+        result = await parser.fetch();
+    } catch (err) {
+        const msg = err.message.replace(/\r?\n/g, ' ').trim();
+        process.stderr.write(`${red}Error: ${msg}${reset}\n`);
+        process.exit(1);
+    }
     if (listFields) {
         process.stdout.write([...fieldSet].join('\n') + (fieldSet.size > 0 ? '\n' : ''));
     } else if (count) {

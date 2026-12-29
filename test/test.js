@@ -984,6 +984,322 @@ async function runTests(server) {
         assert('image:image attribute is preserved', result[0]['image:image'] !== undefined, `image:image=${JSON.stringify(result[0]['image:image'])}`);
     }
 
+    // --- Test 74: robots.txt with 2 Sitemap entries (library API) ---
+    console.log('\nTest 74: robots.txt - 2 Sitemap entries via library API');
+    {
+        const robotsServer = await new Promise((resolve) => {
+            const srv = http.createServer((req, res) => {
+                if (req.url === '/robots.txt') {
+                    const port = srv.address().port;
+                    const body = [
+                        'User-agent: *',
+                        'Disallow: /private/',
+                        '',
+                        `Sitemap: http://127.0.0.1:${port}/sitemap_1.xml`,
+                        `Sitemap: http://127.0.0.1:${port}/sitemap_2.xml`,
+                    ].join('\n');
+                    res.writeHead(200, { 'Content-Type': 'text/plain' });
+                    res.end(body);
+                } else {
+                    const filePath = path.join(MOCK_DIR, req.url.slice(1));
+                    if (fs.existsSync(filePath)) {
+                        res.writeHead(200, { 'Content-Type': 'application/xml' });
+                        fs.createReadStream(filePath).pipe(res);
+                    } else {
+                        res.writeHead(404); res.end('Not found');
+                    }
+                }
+            });
+            srv.listen(0, '127.0.0.1', () => resolve(srv));
+        });
+
+        const { port } = robotsServer.address();
+        const parser = new SitemapXMLParser(`http://127.0.0.1:${port}/robots.txt`, { delay: 0 });
+        const result = await parser.fetch();
+        robotsServer.close();
+        assert('collects URLs from both sitemaps listed in robots.txt', result.length === 3, `length=${result.length}`);
+        const locs = result.map(r => r.loc);
+        assert('page1 from sitemap_1 is included', locs.includes('https://example.com/page1'));
+        assert('page2 from sitemap_1 is included', locs.includes('https://example.com/page2'));
+        assert('page3 from sitemap_2 is included', locs.includes('https://example.com/page3'));
+    }
+
+    // --- Test 75: robots.txt with no Sitemap directives returns no URLs ---
+    console.log('\nTest 75: robots.txt - no Sitemap directives returns no URLs');
+    {
+        const noSitemapServer = await new Promise((resolve) => {
+            const srv = http.createServer((req, res) => {
+                const body = 'User-agent: *\nDisallow: /\n';
+                res.writeHead(200, { 'Content-Type': 'text/plain' });
+                res.end(body);
+            });
+            srv.listen(0, '127.0.0.1', () => resolve(srv));
+        });
+
+        const { port } = noSitemapServer.address();
+        for (const strict of [false, true]) {
+            const errors = [];
+            const result = await new SitemapXMLParser(`http://127.0.0.1:${port}/robots.txt`, { delay: 0, strict, onError: (url, err) => errors.push(err.message) }).fetch();
+            assert(`resolves to an empty array (strict: ${strict})`, result.length === 0);
+            assert(`onError is called only with strict (strict: ${strict})`, errors.join() === (strict ? 'No Sitemap directives found in robots.txt' : ''), errors.join());
+        }
+        noSitemapServer.close();
+    }
+
+    // --- Test 76: CLI - robots.txt with Sitemap entries outputs URLs ---
+    console.log('\nTest 76: CLI - robots.txt with Sitemap entries outputs URLs');
+    {
+        const robotsCLIServer = await new Promise((resolve) => {
+            const srv = http.createServer((req, res) => {
+                if (req.url === '/robots.txt') {
+                    const port = srv.address().port;
+                    const body = [
+                        'User-agent: *',
+                        '',
+                        `Sitemap: http://127.0.0.1:${port}/sitemap_1.xml`,
+                        `Sitemap: http://127.0.0.1:${port}/sitemap_2.xml`,
+                    ].join('\n');
+                    res.writeHead(200, { 'Content-Type': 'text/plain' });
+                    res.end(body);
+                } else {
+                    const filePath = path.join(MOCK_DIR, req.url.slice(1));
+                    if (fs.existsSync(filePath)) {
+                        res.writeHead(200, { 'Content-Type': 'application/xml' });
+                        fs.createReadStream(filePath).pipe(res);
+                    } else {
+                        res.writeHead(404); res.end('Not found');
+                    }
+                }
+            });
+            srv.listen(0, '127.0.0.1', () => resolve(srv));
+        });
+
+        const { port } = robotsCLIServer.address();
+        const { code, stdout, stderr } = await runCLI([`http://127.0.0.1:${port}/robots.txt`, '--delay', '0']);
+        robotsCLIServer.close();
+        assert('exits with code 0', code === 0, `code=${code}`);
+        assert('no errors on stderr', !stderr.includes('Error:'), `stderr=${stderr}`);
+        const lines = stdout.trim().split('\n');
+        assert('outputs 3 URLs from 2 sitemaps', lines.length === 3, `lines=${lines.length}`);
+        assert('page1 is in output', lines.includes('https://example.com/page1'));
+        assert('page3 is in output', lines.includes('https://example.com/page3'));
+    }
+
+    // --- Test 77: robots.txt respects cap ---
+    console.log('\nTest 77: robots.txt - cap limits collected URLs');
+    {
+        const capServer = await new Promise((resolve) => {
+            const srv = http.createServer((req, res) => {
+                if (req.url === '/robots.txt') {
+                    const port = srv.address().port;
+                    const body = [
+                        `Sitemap: http://127.0.0.1:${port}/sitemap_1.xml`,
+                        `Sitemap: http://127.0.0.1:${port}/sitemap_2.xml`,
+                    ].join('\n');
+                    res.writeHead(200, { 'Content-Type': 'text/plain' });
+                    res.end(body);
+                } else {
+                    const filePath = path.join(MOCK_DIR, req.url.slice(1));
+                    if (fs.existsSync(filePath)) {
+                        res.writeHead(200, { 'Content-Type': 'application/xml' });
+                        fs.createReadStream(filePath).pipe(res);
+                    } else {
+                        res.writeHead(404); res.end('Not found');
+                    }
+                }
+            });
+            srv.listen(0, '127.0.0.1', () => resolve(srv));
+        });
+
+        const { port } = capServer.address();
+        const parser = new SitemapXMLParser(`http://127.0.0.1:${port}/robots.txt`, { delay: 0, cap: 1 });
+        const result = await parser.fetch();
+        capServer.close();
+        assert('cap limits results to 1', result.length <= 1, `length=${result.length}`);
+    }
+
+    // --- Test 78: CLI - robots.txt with no Sitemap directives is an error only with --strict ---
+    console.log('\nTest 78: CLI - robots.txt with no Sitemap directives is an error only with --strict');
+    {
+        const noSitemapCLIServer = await new Promise((resolve) => {
+            const srv = http.createServer((req, res) => {
+                res.writeHead(200, { 'Content-Type': 'text/plain' });
+                res.end('User-agent: *\nDisallow: /\n');
+            });
+            srv.listen(0, '127.0.0.1', () => resolve(srv));
+        });
+
+        const { port } = noSitemapCLIServer.address();
+        const lenient = await runCLI([`http://127.0.0.1:${port}/robots.txt`, '--delay', '0']);
+        const { code, stderr } = await runCLI([`http://127.0.0.1:${port}/robots.txt`, '--delay', '0', '--strict']);
+        noSitemapCLIServer.close();
+        assert('exits with code 0 and no errors by default', lenient.code === 0 && lenient.stderr === '', `code=${lenient.code}`);
+        assert('exits with non-zero code with --strict', code !== 0, `code=${code}`);
+        assert('error message mentions robots.txt', stderr.includes('robots.txt'), `stderr=${stderr}`);
+    }
+
+    // Serve fixed responses keyed by path; each handler receives (res, baseUrl)
+    async function withRoutes(routes, fn) {
+        const hits = [];
+        const srv = http.createServer((req, res) => {
+            hits.push(req.url);
+            const handler = routes[req.url];
+            if (!handler) { res.writeHead(404); res.end(); return; }
+            handler(res, `http://127.0.0.1:${srv.address().port}`);
+        });
+        await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+        try {
+            await fn(`http://127.0.0.1:${srv.address().port}`, hits);
+        } finally {
+            srv.close();
+        }
+    }
+    const indexXml = (...locs) => `<sitemapindex>${locs.map(l => `<sitemap><loc>${l}</loc></sitemap>`).join('')}</sitemapindex>`;
+    const urlsetXml = (...locs) => `<urlset>${locs.map(l => `<url><loc>${l}</loc></url>`).join('')}</urlset>`;
+
+    // --- Test 79: circular sitemap indexes ---
+    console.log('\nTest 79: circular sitemap indexes terminate');
+    await withRoutes({
+        '/a.xml': (res, base) => res.end(indexXml(`${base}/a.xml`, `${base}/b.xml`)),
+        '/b.xml': (res, base) => res.end(indexXml(`${base}/a.xml`, `${base}/c.xml`)),
+        '/c.xml': (res) => res.end(urlsetXml('https://example.com/c')),
+    }, async (base, hits) => {
+        const parser = new SitemapXMLParser(`${base}/a.xml`, { delay: 0 });
+        const timer = setTimeout(() => parser.abort(), 3000);
+        const result = await parser.fetch();
+        clearTimeout(timer);
+        assert('each sitemap is fetched once', hits.length === 3, `hits=${hits.length}`);
+        assert('URLs are still collected', result.length === 1 && result[0].loc === 'https://example.com/c');
+        const second = await parser.fetch();
+        assert('fetch() can be called again', second.length === 1, `length=${second.length}`);
+    });
+
+    // --- Test 80: invalid redirect targets ---
+    console.log('\nTest 80: invalid redirect targets are reported via onError');
+    await withRoutes({
+        '/bad': (res) => { res.writeHead(302, { Location: 'http://[bad' }); res.end(); },
+        '/ftp': (res) => { res.writeHead(302, { Location: 'ftp://example.com/x' }); res.end(); },
+    }, async (base) => {
+        for (const [route, message] of [['/bad', 'Invalid redirect location'], ['/ftp', 'Unsupported protocol']]) {
+            const errors = [];
+            const parser = new SitemapXMLParser(`${base}${route}`, { onError: (url, err) => errors.push({ url, err }) });
+            const result = await parser.fetch();
+            assert(`${route} resolves to an empty array`, result.length === 0);
+            assert(`${route} calls onError once`, errors.length === 1 && errors[0].url === `${base}${route}` && errors[0].err.message.includes(message), errors[0]?.err.message);
+        }
+    });
+
+    // --- Test 81: whitespace around loc ---
+    console.log('\nTest 81: whitespace around <loc> is trimmed');
+    await withRoutes({
+        '/index.xml': (res, base) => res.end(indexXml(`\n  ${base}/child.xml\n  `)),
+        '/child.xml': (res) => res.end(urlsetXml('\n  https://example.com/a\n  ')),
+    }, async (base) => {
+        const result = await new SitemapXMLParser(`${base}/index.xml`, { delay: 0 }).fetch();
+        assert('loc is trimmed in index and urlset', result.length === 1 && result[0].loc === 'https://example.com/a', JSON.stringify(result));
+    });
+
+    // --- Test 82: .gz URL served uncompressed ---
+    console.log('\nTest 82: .gz URL with uncompressed body');
+    await withRoutes({
+        '/plain.xml.gz': (res) => res.end(urlsetXml('https://example.com/gz')),
+    }, async (base) => {
+        const result = await new SitemapXMLParser(`${base}/plain.xml.gz`).fetch();
+        assert('parses the body as-is', result.length === 1, `length=${result.length}`);
+    });
+
+    // --- Test 83: CLI - reader closes the pipe early ---
+    console.log('\nTest 83: CLI - closed stdout does not crash');
+    await withRoutes({
+        '/big.xml': (res) => res.end(urlsetXml(...Array.from({ length: 50000 }, (_, i) => `https://example.com/${i}`))),
+    }, async (base) => {
+        const { code, stderr } = await new Promise((resolve) => {
+            const child = spawn(process.execPath, [CLI_PATH, `${base}/big.xml`]);
+            let err = '';
+            child.stderr.on('data', d => { err += d; });
+            child.stdout.once('data', () => child.stdout.destroy());
+            child.on('close', c => resolve({ code: c, stderr: err }));
+        });
+        assert('exits with code 0', code === 0, `code=${code}`);
+        assert('stderr is empty', stderr === '', stderr.slice(0, 200));
+    });
+
+    // --- Test 84: stripped headers stay stripped on later redirects ---
+    console.log('\nTest 84: custom headers are not restored after a cross-origin redirect');
+    {
+        const received = [];
+        const other = http.createServer((req, res) => {
+            received.push(req.headers['authorization']);
+            if (req.url === '/hop') { res.writeHead(302, { Location: '/final.xml' }); res.end(); return; }
+            res.end(urlsetXml('https://example.com/a'));
+        });
+        await new Promise(resolve => other.listen(0, '127.0.0.1', resolve));
+        await withRoutes({
+            '/start': (res) => { res.writeHead(302, { Location: `http://127.0.0.1:${other.address().port}/hop` }); res.end(); },
+        }, async (base) => {
+            const result = await new SitemapXMLParser(`${base}/start`, { headers: { Authorization: 'Bearer test' } }).fetch();
+            assert('follows both redirects', result.length === 1 && received.length === 2, `requests=${received.length}`);
+            assert('Authorization never reaches the other origin', received.every(h => h === undefined), JSON.stringify(received));
+        });
+        other.close();
+    }
+
+    // --- Test 85: responses that are not sitemaps ---
+    console.log('\nTest 85: empty and non-sitemap responses are errors only with strict');
+    await withRoutes({
+        '/html': (res) => res.end('<html><body>login</body></html>'),
+        '/empty': (res) => res.end(),
+        '/no-urls.xml': (res) => res.end('<urlset></urlset>'),
+    }, async (base) => {
+        for (const [route, message] of [['/html', 'Not a sitemap: unexpected root element <html>'], ['/empty', 'Empty response']]) {
+            const errors = [];
+            const result = await new SitemapXMLParser(`${base}${route}`, { strict: true, onError: (url, err) => errors.push(err.message) }).fetch();
+            assert(`${route} is reported with strict`, result.length === 0 && errors.length === 1 && errors[0] === message, errors.join());
+            const ignored = [];
+            const urls = await new SitemapXMLParser(`${base}${route}`, { onError: (url, err) => ignored.push(err.message) }).fetch();
+            assert(`${route} is ignored by default`, urls.length === 0 && ignored.length === 0, ignored.join());
+        }
+        const errors = [];
+        await new SitemapXMLParser(`${base}/no-urls.xml`, { strict: true, onError: (url, err) => errors.push(err.message) }).fetch();
+        assert('an empty urlset is not an error', errors.length === 0, errors.join());
+        const lenient = await runCLI([`${base}/html`]);
+        assert('CLI exits with code 0 by default', lenient.code === 0 && lenient.stderr === '', `code=${lenient.code}`);
+        const strict = await runCLI([`${base}/html`, '--strict']);
+        assert('CLI exits with code 1 with --strict', strict.code === 1 && strict.stderr.includes('Not a sitemap'), `code=${strict.code}`);
+    });
+
+    // --- Test 86: option validation ---
+    console.log('\nTest 86: invalid options throw RangeError');
+    {
+        const construct = (options) => {
+            try { new SitemapXMLParser('https://example.com/sitemap.xml', options); return null; } catch (err) { return err; }
+        };
+        for (const options of [{ limit: 0 }, { limit: 1.5 }, { limit: '5' }, { delay: -1 }, { delay: NaN }, { timeout: -1 }, { cap: -1 }]) {
+            const [name] = Object.keys(options);
+            const err = construct(options);
+            assert(`${name}: ${JSON.stringify(options[name])} is rejected`, err instanceof RangeError && err.message.includes(`"${name}"`), err?.message);
+        }
+        assert('boundary values are accepted', construct({ limit: Infinity, delay: 0, timeout: 0, cap: 0 }) === null);
+    }
+
+    // --- Test 87: index depth limit ---
+    console.log('\nTest 87: sitemap index nesting is limited to 10 levels');
+    {
+        // /1.xml .. /<levels>.xml are nested indexes; the last one points to a urlset
+        const chain = (levels) => Object.fromEntries([
+            ...Array.from({ length: levels }, (_, i) => [`/${i + 1}.xml`, (res, base) => res.end(indexXml(`${base}/${i + 2}.xml`))]),
+            [`/${levels + 1}.xml`, (res) => res.end(urlsetXml('https://example.com/deep'))],
+        ]);
+        for (const [levels, strict, urls, errorCount] of [[10, true, 1, 0], [11, true, 0, 1], [11, false, 0, 0]]) {
+            await withRoutes(chain(levels), async (base) => {
+                const errors = [];
+                const result = await new SitemapXMLParser(`${base}/1.xml`, { delay: 0, strict, onError: (url, err) => errors.push(`${url} ${err.message}`) }).fetch();
+                assert(`${levels} levels (strict: ${strict})`, result.length === urls && errors.length === errorCount, errors.join());
+                if (errorCount) assert('error names the offending index', errors[0].startsWith(`${base}/11.xml`) && errors[0].includes('too deeply'), errors[0]);
+            });
+        }
+    }
+
     // --- Summary ---
     console.log(`\n${'─'.repeat(40)}`);
     console.log(`Results: ${passed + failed} tests, ${passed} passed, ${failed} failed`);
