@@ -1,3 +1,12 @@
+## [1.5.3] - 2026-12-29
+
+### Fixed
+- Sitemaps with namespace prefixes, unescaped `&`, or unusual `loc` elements not being read
+- Malformed sitemaps losing the entries before the error
+- `abort()` and `cap` waiting for requests in progress
+
+---
+
 ## [1.5.2] - 2026-12-29
 
 ### Changed
