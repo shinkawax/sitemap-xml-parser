@@ -1,12 +1,9 @@
 ## [1.5.3] - 2026-12-29
 
 ### Fixed
-- Crash on sitemap indexes whose `loc` has attributes or is repeated
-- `loc` not being a string when it has attributes or is repeated. A repeated `loc` now yields one entry each.
-- Sitemaps with a namespace prefix (e.g. `<ns0:urlset>`) returning no URLs
-- Unescaped `&` causing the whole sitemap to be rejected
-- Malformed sitemaps now yield the entries before the error, which is still reported
-- `abort()` and `cap` now cancel requests in progress instead of waiting for them
+- Sitemaps with namespace prefixes, unescaped `&`, or unusual `loc` elements not being read
+- Malformed sitemaps losing the entries before the error
+- `abort()` and `cap` waiting for requests in progress
 
 ---
 
