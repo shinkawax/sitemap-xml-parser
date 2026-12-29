@@ -1,4 +1,4 @@
-## [Unreleased]
+## [1.5.1] - 2026-12-29
 
 ### Changed
 - Child sitemaps are now fetched as soon as a slot is free, so a slow sitemap no longer holds up the others
