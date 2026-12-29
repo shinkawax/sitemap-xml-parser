@@ -1,3 +1,22 @@
+## [Unreleased]
+
+### Breaking Changes
+- Node.js 22 or later is now required (Node.js 20 has reached end-of-life)
+- Invalid `delay`, `limit`, `timeout`, or `cap` values now throw a `RangeError` in the library
+- Type definitions now use `export =`. `import SitemapXMLParser from` requires `esModuleInterop`.
+
+### Added
+- `robots.txt` URLs are accepted. Every sitemap listed in a `Sitemap:` directive is fetched.
+- `--strict` CLI option and `strict` library option to report empty or non-sitemap responses as errors (ignored by default)
+
+### Fixed
+- Endless loop on circular sitemap indexes. Each sitemap is now fetched only once, and indexes are followed up to 10 levels deep.
+- Custom headers being re-sent to another origin after multiple redirects
+- Crashes on invalid redirect targets and when CLI output is closed early (e.g. `| head`)
+- Whitespace around `loc` and uncompressed `.gz` responses are now handled
+
+---
+
 ## [1.4.1] - 2026-04-11
 
 ### Breaking Changes
