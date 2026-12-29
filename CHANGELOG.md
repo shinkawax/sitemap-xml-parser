@@ -1,3 +1,14 @@
+## [1.5.2] - 2026-12-29
+
+### Changed
+- Replaced `xml2js` with `sax`
+
+### Fixed
+- Parse errors on blank lines before the XML declaration
+- Some malformed sitemaps not being reported
+
+---
+
 ## [1.5.1] - 2026-12-29
 
 ### Changed

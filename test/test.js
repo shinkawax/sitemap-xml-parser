@@ -1481,6 +1481,48 @@ async function runTests(server) {
         });
     }
 
+    // --- Test 97: structure of parsed entries ---
+    console.log('\nTest 97: entries keep the documented structure');
+    for (const [label, fields, expected] of [
+        ['text is trimmed and entities are decoded', '<a> x &amp; y </a>', { a: 'x & y' }],
+        ['CDATA is joined with text', '<a>p<![CDATA[<q>]]>r</a>', { a: 'p<q>r' }],
+        ['empty elements are empty strings', '<a/><b></b>', { a: '', b: '' }],
+        ['attributes go to $', '<a k="1"/>', { a: { $: { k: '1' } } }],
+        ['text next to attributes goes to _', '<a k="1"> x </a>', { a: { _: 'x', $: { k: '1' } } }],
+        ['children are nested', '<n:a><n:b>1</n:b><n:c>2</n:c></n:a>', { 'n:a': { 'n:b': '1', 'n:c': '2' } }],
+        ['repeated names become an array', '<a>1</a><b>2</b><a>3</a><a k="4"/>', { a: ['1', '3', { $: { k: '4' } }], b: '2' }],
+        ['names of built-in properties are plain data', '<toString>x</toString><__proto__>y</__proto__>', JSON.parse('{"toString":"x","__proto__":"y"}')],
+    ]) {
+        const xml = `<urlset><url><loc>https://example.com/</loc>${fields}</url></urlset>`;
+        await withRoutes({ '/s.xml': (res) => res.end(xml) }, async (base) => {
+            const result = await new SitemapXMLParser(`${base}/s.xml`, { delay: 0 }).fetch();
+            const actual = JSON.stringify(result);
+            const { loc, ...rest } = result[0] ?? {};
+            assert(label, loc === 'https://example.com/' && JSON.stringify(rest) === JSON.stringify(expected), actual);
+        });
+    }
+
+    // --- Test 98: tolerated and malformed documents ---
+    console.log('\nTest 98: content around the root element is tolerated, malformed XML is reported');
+    {
+        const bodies = [
+            `\n \n<?xml version="1.0"?>${urlsetXml('https://example.com/blank').replace(/^<\?xml[^>]*\?>\s*/, '')}`,
+            `\uFEFF${urlsetXml('https://example.com/bom')}`,
+            `${urlsetXml('https://example.com/junk')}junk`,
+            '<urlset><url><loc>https://example.com/broken</loc></urlset>',
+            '<urlset><url><loc>https://example.com/cut',
+        ];
+        const { routes, locs } = trackedChildren(bodies.length, () => 0, (res, i) => res.end(bodies[i]));
+        routes['/index.xml'] = (res, base) => res.end(indexXml(...locs(base)));
+        await withRoutes(routes, async (base) => {
+            const errors = [];
+            const result = await new SitemapXMLParser(`${base}/index.xml`, { delay: 0, limit: 1, onError: (url) => errors.push(url) }).fetch();
+            const found = result.map(entry => entry.loc).join();
+            assert('blank lines, a BOM and trailing content are tolerated', found === ['blank', 'bom', 'junk'].map(name => `https://example.com/${name}`).join(), found);
+            assert('each malformed sitemap is reported', errors.join() === locs(base).slice(3).join(), errors.join());
+        });
+    }
+
     // --- Summary ---
     console.log(`\n${'─'.repeat(40)}`);
     console.log(`Results: ${passed + failed} tests, ${passed} passed, ${failed} failed`);
