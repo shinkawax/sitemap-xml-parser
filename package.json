@@ -31,6 +31,6 @@
   },
   "homepage": "https://github.com/shinkawax/sitemap-xml-parser#readme",
   "dependencies": {
-    "xml2js": "^0.6.2"
+    "sax": "^2.0.0"
   }
 }
