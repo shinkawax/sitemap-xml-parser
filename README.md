@@ -86,8 +86,8 @@ npx sitemap-xml-parser https://example.com/sitemap.xml --format tsv \
 
 | Flag                    | Default | Description                                                                 |
 |-------------------------|---------|-----------------------------------------------------------------------------|
-| `--delay <ms>`          | `1000`  | Milliseconds to wait between batches when following a sitemap index. `--limit` URLs are fetched in parallel per batch; after each batch completes, the process waits `--delay` ms before starting the next. Set to `0` to disable. |
-| `--limit <n>`           | `10`    | Number of child sitemaps to fetch concurrently per batch. |
+| `--delay <ms>`          | `1000`  | Milliseconds each of the `--limit` slots rests after a fetch before starting the next one. Set to `0` to disable. See [Speed and server load](#speed-and-server-load). |
+| `--limit <n>`           | `10`    | Maximum number of concurrent fetches, shared by all nested indexes. |
 | `--timeout <ms>`        | `30000` | Milliseconds before a request is aborted. |
 | `--cap <n>`             | —       | Stop collecting after this many URL entries. Useful for sampling large sitemaps. |
 | `--header <Name: Value>`| —       | Add a request header. Repeatable. Single: `--header "User-Agent: MyBot/1.0"`. Multiple: `--header "User-Agent: MyBot/1.0" --header "Authorization: Bearer token"` |
@@ -117,8 +117,30 @@ npx sitemap-xml-parser https://example.com/sitemap.xml --format tsv \
 - Follows Sitemap Index files recursively, including nested indexes (Index within an Index). Each sitemap URL is fetched only once, so circular references are safe. Up to 10 levels of indexes are followed; deeper ones are skipped
 - Accepts `robots.txt` URLs: fetches every sitemap listed in a `Sitemap:` directive. If there are none, the result is empty
 - Automatically decompresses gzip: detected from the response content, so both `.gz` files and `Content-Encoding: gzip` responses work
-- Batch processing: fetches `limit` child sitemaps in parallel per batch, then waits `delay` ms after each batch completes
+- Fetches up to `limit` sitemaps concurrently, starting the next one as soon as a slot is free
+- Slows down automatically when the server responds with 429 or 503, respecting `Retry-After`
 - Automatically follows redirects (301/302/303/307/308) up to 5 hops; errors beyond that are reported via `onError`. Custom request headers are forwarded only when the redirect stays on the same origin (same scheme, host, and port); they are stripped on cross-origin redirects.
+
+## Speed and server load
+
+At most `limit` sitemaps are fetched at once, and each slot rests for `delay` ms after a fetch. The defaults (`limit` 10, `delay` 1000) send at most about 10 requests per second. To go faster, lower `delay` first, then raise `limit`:
+
+```sh
+# Faster
+npx sitemap-xml-parser https://example.com/sitemap.xml --delay 200
+
+# Gentler
+npx sitemap-xml-parser https://example.com/sitemap.xml --limit 2
+```
+
+When a server responds with 429 or 503:
+
+- All fetches pause for the time given in `Retry-After`, or for 1, 2, then 4 seconds if there is none
+- The number of concurrent fetches is halved for the rest of the run
+- The sitemap is retried up to 3 times, then reported via `onError`. If `Retry-After` is longer than 60 seconds, it is reported without retrying
+- Once 3 sitemaps in a row have failed despite retries, the remaining ones are tried only once each
+
+Entries are returned in the order their sitemaps finish loading, which may differ from the order in the index.
 
 ## Usage
 

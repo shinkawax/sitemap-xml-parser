@@ -179,8 +179,8 @@ async function runTests(server) {
         assert('onError receives the URL', errors[0].url === `${BASE_URL}/sitemap_bad.xml`);
     }
 
-    // --- Test 8: Batch cycling (limit < number of child sitemaps) ---
-    console.log('\nTest 8: Batch cycling (limit:1 with 2 child sitemaps)');
+    // --- Test 8: limit smaller than the number of child sitemaps ---
+    console.log('\nTest 8: limit:1 with 2 child sitemaps');
     {
         prepareIndexXml();
         const parser = new SitemapXMLParser(`${BASE_URL}/sitemap_index_resolved.xml`, { delay: 0, limit: 1 });
@@ -1298,6 +1298,187 @@ async function runTests(server) {
                 if (errorCount) assert('error names the offending index', errors[0].startsWith(`${base}/11.xml`) && errors[0].includes('too deeply'), errors[0]);
             });
         }
+    }
+
+    // Routes for an index (or robots.txt) whose children answer after `ms(i)`; records concurrency and start times
+    function trackedChildren(count, ms, respond = (res, i) => res.end(urlsetXml(`https://example.com/${i}`))) {
+        const stats = { active: 0, max: 0, starts: [] };
+        const routes = Object.fromEntries(Array.from({ length: count }, (_, i) => [`/c${i}`, (res) => {
+            stats.active++;
+            stats.max = Math.max(stats.max, stats.active);
+            stats.starts.push(Date.now());
+            setTimeout(() => { stats.active--; respond(res, i); }, ms(i));
+        }]));
+        const locs = (base, from = 0, to = count) => Array.from({ length: to - from }, (_, i) => `${base}/c${from + i}`);
+        return { stats, routes, locs };
+    }
+
+    // --- Test 88: a slow sitemap does not hold up the others ---
+    console.log('\nTest 88: a free slot fetches the next sitemap without waiting for slow ones');
+    for (const root of ['/index.xml', '/robots.txt']) {
+        const { stats, routes, locs } = trackedChildren(9, i => (i === 0 ? 600 : 20));
+        routes['/index.xml'] = (res, base) => res.end(indexXml(...locs(base)));
+        routes['/robots.txt'] = (res, base) => res.end(locs(base).map(l => `Sitemap: ${l}`).join('\n'));
+        await withRoutes(routes, async (base) => {
+            const result = await new SitemapXMLParser(`${base}${root}`, { delay: 0, limit: 3 }).fetch();
+            assert(`${root}: all URLs are collected`, result.length === 9, `length=${result.length}`);
+            assert(`${root}: limit is reached but not exceeded`, stats.max === 3, `max=${stats.max}`);
+            assert(`${root}: others finish while the slow one is running`, stats.starts.at(-1) - stats.starts[0] < 500, `last start=${stats.starts.at(-1) - stats.starts[0]}ms`);
+        });
+    }
+
+    // --- Test 89: limit applies across nested indexes ---
+    console.log('\nTest 89: limit applies across nested indexes');
+    {
+        const { stats, routes, locs } = trackedChildren(12, () => 30);
+        routes['/index.xml'] = (res, base) => res.end(indexXml(`${base}/n0`, `${base}/n1`, `${base}/n2`));
+        for (const n of [0, 1, 2]) routes[`/n${n}`] = (res, base) => res.end(indexXml(...locs(base, n * 4, n * 4 + 4)));
+        await withRoutes(routes, async (base) => {
+            const result = await new SitemapXMLParser(`${base}/index.xml`, { delay: 0, limit: 3 }).fetch();
+            assert('all URLs are collected', result.length === 12, `length=${result.length}`);
+            assert('concurrency never exceeds limit', stats.max === 3, `max=${stats.max}`);
+        });
+    }
+
+    // --- Test 90: delay ---
+    console.log('\nTest 90: each slot rests for delay ms after a fetch');
+    {
+        const { stats, routes, locs } = trackedChildren(3, () => 0);
+        routes['/index.xml'] = (res, base) => res.end(indexXml(...locs(base)));
+        await withRoutes(routes, async (base) => {
+            const result = await new SitemapXMLParser(`${base}/index.xml`, { delay: 200, limit: 1 }).fetch();
+            const done = Date.now();
+            const gaps = stats.starts.slice(1).map((t, i) => t - stats.starts[i]);
+            assert('requests are spaced by delay', result.length === 3 && gaps.every(gap => gap >= 195), `gaps=${gaps}`);
+            assert('no delay after the last fetch', done - stats.starts.at(-1) < 150, `${done - stats.starts.at(-1)}ms`);
+        });
+        const cli = trackedChildren(3, () => 0);
+        cli.routes['/index.xml'] = (res, base) => res.end(indexXml(...cli.locs(base)));
+        await withRoutes(cli.routes, async (base) => {
+            const { code, stdout } = await runCLI([`${base}/index.xml`, '--delay', '50', '--limit', '1']);
+            assert('CLI does not exit while a slot is resting', code === 0 && stdout.trim().split('\n').length === 3, `code=${code} stdout=${stdout}`);
+        });
+    }
+
+    // --- Test 91: cap, abort() and a throwing callback stop the remaining fetches ---
+    console.log('\nTest 91: cap, abort() and a throwing callback stop the remaining fetches at once');
+    for (const name of ['cap', 'abort', 'throw']) {
+        const { stats, routes, locs } = trackedChildren(10, () => 0);
+        routes['/index.xml'] = (res, base) => res.end(indexXml(...locs(base)));
+        await withRoutes(routes, async (base) => {
+            let parser;
+            const options = {
+                cap: { cap: 1 },
+                abort: { onEntry: () => parser.abort() },
+                throw: { onEntry: () => { throw new Error('callback failed'); } },
+            }[name];
+            parser = new SitemapXMLParser(`${base}/index.xml`, { delay: 300, limit: 2, ...options });
+            const start = Date.now();
+            const outcome = await parser.fetch().catch(err => err);
+            const elapsed = Date.now() - start;
+            await new Promise(resolve => setTimeout(resolve, 700));
+            assert(`${name}: fetch() settles with the expected result`, name === 'throw' ? outcome.message === 'callback failed' : outcome.length === 1, String(outcome));
+            assert(`${name}: does not wait for delay`, elapsed < 250, `${elapsed}ms`);
+            assert(`${name}: no further requests are sent`, stats.starts.length <= 2, `requests=${stats.starts.length}`);
+        });
+    }
+
+    // Respond with 429/503 for the first `times` requests, then with a urlset
+    function throttledRoute(times, headers = {}, status = 429) {
+        const at = [];
+        const route = (res) => {
+            at.push(Date.now());
+            if (at.length <= times) { res.writeHead(status, headers); res.end(); return; }
+            res.end(urlsetXml('https://example.com/ok'));
+        };
+        return { at, route };
+    }
+
+    // --- Test 92: retry on 429 / 503 ---
+    console.log('\nTest 92: 429 / 503 responses are retried after Retry-After');
+    for (const [status, retryAfter, min, max] of [
+        [429, () => '1', 990, 1500],
+        [503, () => new Date(Date.now() + 2000).toUTCString(), 900, 2500],
+        [503, () => 'invalid', 990, 1500],
+    ]) {
+        const header = retryAfter();
+        const { at, route } = throttledRoute(1, { 'Retry-After': header }, status);
+        await withRoutes({ '/s.xml': route }, async (base) => {
+            const errors = [];
+            const result = await new SitemapXMLParser(`${base}/s.xml`, { delay: 0, onError: (url, err) => errors.push(err.message) }).fetch();
+            assert(`${status} (Retry-After: ${header}) succeeds without onError`, result.length === 1 && errors.length === 0 && at.length === 2, errors.join());
+            assert('waits before retrying', at[1] - at[0] >= min && at[1] - at[0] <= max, `${at[1] - at[0]}ms`);
+        });
+    }
+
+    // --- Test 93: giving up ---
+    console.log('\nTest 93: gives up after 3 retries, or when Retry-After exceeds 60 seconds');
+    for (const [headers, requests, waits] of [[{}, 4, [1000, 2000, 4000]], [{ 'Retry-After': '61' }, 1, []]]) {
+        const { at, route } = throttledRoute(Infinity, headers, 503);
+        await withRoutes({ '/s.xml': route }, async (base) => {
+            const errors = [];
+            const result = await new SitemapXMLParser(`${base}/s.xml`, { delay: 0, onError: (url, err) => errors.push(err.message) }).fetch();
+            const gaps = at.slice(1).map((t, i) => t - at[i]);
+            assert(`${JSON.stringify(headers)}: sends ${requests} request(s)`, at.length === requests, `requests=${at.length}`);
+            assert('waits 1, 2, then 4 seconds', gaps.every((gap, i) => gap >= waits[i] - 10 && gap < waits[i] + 500), `gaps=${gaps}`);
+            assert('onError is called once', result.length === 0 && errors.join() === 'HTTP 503', errors.join());
+        });
+    }
+
+    // --- Test 94: slowing down ---
+    console.log('\nTest 94: throttling pauses all fetches and halves the concurrency');
+    for (const limit of [4, Infinity]) {
+        let rejecting = true;
+        let resumedMax = 0;
+        const { stats, routes, locs } = trackedChildren(12, () => 30, (res, i) => {
+            if (rejecting) { res.writeHead(429, { 'Retry-After': '1' }); res.end(); return; }
+            resumedMax = Math.max(resumedMax, stats.active + 1);
+            res.end(urlsetXml(`https://example.com/${i}`));
+        });
+        routes['/index.xml'] = (res, base) => res.end(indexXml(...locs(base)));
+        await withRoutes(routes, async (base) => {
+            const timer = setTimeout(() => { rejecting = false; }, 500);
+            const result = await new SitemapXMLParser(`${base}/index.xml`, { delay: 0, limit }).fetch();
+            clearTimeout(timer);
+            const burst = limit === Infinity ? 12 : limit;
+            const sorted = stats.starts;
+            assert(`limit ${limit}: every sitemap is eventually fetched`, result.length === 12, `length=${result.length}`);
+            assert('nothing is sent during the pause', sorted[burst] - sorted[burst - 1] >= 900, `gap=${sorted[burst] - sorted[burst - 1]}ms`);
+            assert('a burst of rejections halves the concurrency once', resumedMax === burst / 2, `max=${resumedMax}`);
+        });
+    }
+
+    // --- Test 95: retries stop when they keep failing ---
+    console.log('\nTest 95: retries stop after 3 sitemaps in a row failed despite them');
+    for (const [label, ok, requests] of [
+        ['all fail', [], 3 * 4 + 4],
+        ['a success in between starts the count over', [2, 5], 5 * 4 + 2],
+    ]) {
+        const { stats, routes, locs } = trackedChildren(7, () => 0, (res, i) => {
+            if (ok.includes(i)) { res.end(urlsetXml(`https://example.com/${i}`)); return; }
+            res.writeHead(503, { 'Retry-After': '0' });
+            res.end();
+        });
+        routes['/index.xml'] = (res, base) => res.end(indexXml(...locs(base)));
+        await withRoutes(routes, async (base) => {
+            const errors = [];
+            const result = await new SitemapXMLParser(`${base}/index.xml`, { delay: 0, limit: 1, onError: (url) => errors.push(url) }).fetch();
+            assert(`${label}: sends ${requests} requests`, stats.starts.length === requests, `requests=${stats.starts.length}`);
+            assert('every failure is reported once', result.length === ok.length && new Set(errors).size === 7 - ok.length && errors.length === 7 - ok.length, errors.join());
+        });
+    }
+
+    // --- Test 96: abort() during a throttling pause ---
+    console.log('\nTest 96: abort() ends a throttling pause');
+    {
+        const { at, route } = throttledRoute(Infinity, { 'Retry-After': '30' });
+        await withRoutes({ '/s.xml': route }, async (base) => {
+            const parser = new SitemapXMLParser(`${base}/s.xml`);
+            const start = Date.now();
+            setTimeout(() => parser.abort(), 200);
+            const result = await parser.fetch();
+            assert('fetch() resolves right away', result.length === 0 && at.length === 1 && Date.now() - start < 1000, `${Date.now() - start}ms`);
+        });
     }
 
     // --- Summary ---
